@@ -51,8 +51,9 @@ jobs:
         run: python3 scripts/audit_tags.py --geojson seed/projects.geojson seed/ports_of_entry.geojson
 
   # Un seul job interroge Overpass depuis les runners GitHub (qui y ont accès).
-  # Il est résumable : ne interroge que les ports absents du cache, sauvegarde
-  # après chaque succès, et ne passe au vert que si les 1169 ports y sont.
+  # Il est résumable : ne interroge que les ports absents ou dont l'identité
+  # (id + lat/lon) ne correspond pas au seed, sauvegarde après chaque succès,
+  # et ne passe au vert que si les 1169 ports du seed y sont.
   osm-cache:
     name: Construire le cache Overpass OSM (1169 ports)
     runs-on: ubuntu-latest
@@ -81,34 +82,8 @@ jobs:
         run: |
           mkdir -p .ci-cache
           python scripts/build_osm_snapshot.py --cache .ci-cache/osm-ports.json --budget-s 1500
-      - name: Vérifier la complétude du cache (1169 ports)
-        run: |
-          python - <<'PY'
-          import json, sys
-          p = ".ci-cache/osm-ports.json"
-          try:
-              data = json.loads(open(p, encoding="utf-8").read())
-          except (OSError, json.JSONDecodeError):
-              print("cache Overpass absent ou illisible", file=sys.stderr)
-              sys.exit(1)
-          ports = data.get("ports") if isinstance(data, dict) else None
-          if not isinstance(ports, dict):
-              print("cache Overpass sans ports valides", file=sys.stderr)
-              sys.exit(1)
-          complete = sum(
-              1 for v in ports.values()
-              if isinstance(v, dict) and v.get("lat") and v.get("lon") and isinstance(v.get("elements"), list)
-          )
-          total = 1169
-          if complete < total:
-              print(
-                  f"cache Overpass incomplet {complete}/{total} : "
-                  "relancer le job, il reprend où il s'est arrêté",
-                  file=sys.stderr,
-              )
-              sys.exit(1)
-          print(f"cache Overpass complet {complete}/{total}")
-          PY
+      - name: Vérifier la complétude du cache (identité seed, 1169 ports)
+        run: python scripts/build_osm_snapshot.py --cache .ci-cache/osm-ports.json --check-only
       - name: Sauvegarder le cache Overpass
         if: always()
         uses: actions/cache/save@v6

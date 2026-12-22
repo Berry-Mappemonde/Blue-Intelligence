@@ -152,10 +152,6 @@ async def _enrich(mongo_url: str, db_name: str) -> dict:
                 _validate_port(db, port, sem, cache, stats, offline)
                 for port in ports
             ])
-            if cache_file and not offline:
-                # Seul le job osm-cache ecrit le cache ; les shards offline
-                # ne le font pas.
-                pass
             print(
                 f"round {round_n}: {stats['checked']} validés, "
                 f"{stats['failed']} échecs, {stats['cache']} depuis le cache, "

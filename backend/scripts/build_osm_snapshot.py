@@ -3,8 +3,10 @@
 
 Réutilise ``overpass_around``. Format identique au cache CI_OSM_CACHE :
     {"version": 1, "ports": {port_id: {"lat": ..., "lon": ..., "elements": [...]}}}
-Résumable : saute les ports déjà présents dans le cache.
-Lit ``seed/ports_of_entry.geojson``. N'utilise pas Mongo.
+Résumable : saute les ports déjà présents dans le cache avec le même
+identifiant et les mêmes coordonnées que ``seed/ports_of_entry.geojson``.
+N'utilise pas Mongo. La complétude exige cette identité, pas seulement
+1169 entrées avec lat/lon/elements.
 
 Sur une réponse Overpass réussie, stocke les elements (même une liste vide,
 car une vraie réponse "rien trouve" est une reponse valide). Sur un echec,
@@ -83,7 +85,39 @@ def _cached_entry(ports: dict, port: dict) -> dict | None:
         return None
     if hit.get("lat") != port.get("lat") or hit.get("lon") != port.get("lon"):
         return None
+    if not isinstance(hit.get("elements"), list):
+        return None
     return hit
+
+
+def seed_identity_errors(cache: dict, ports: list[dict]) -> list[str]:
+    """Écarts d'identité entre le cache et les ports du seed.
+
+    Un cache restauré (y compris via restore-keys) ne passe que si chaque
+    port du seed a une entrée au même ``_id``, avec les mêmes lat/lon et
+    une liste ``elements``. Compter 1169 entrées quelconques ne suffit pas.
+    """
+    errors: list[str] = []
+    for port in ports:
+        pid = str(port["_id"])
+        hit = cache.get(pid)
+        if not isinstance(hit, dict):
+            errors.append(f"{pid}: absent du cache")
+            continue
+        if hit.get("lat") != port.get("lat") or hit.get("lon") != port.get("lon"):
+            errors.append(
+                f"{pid}: coords cache ({hit.get('lat')}, {hit.get('lon')}) "
+                f"!= seed ({port.get('lat')}, {port.get('lon')})"
+            )
+            continue
+        if not isinstance(hit.get("elements"), list):
+            errors.append(f"{pid}: elements absents ou invalides")
+    return errors
+
+
+def cache_matches_seed(cache: dict, ports: list[dict] | None = None) -> bool:
+    ports = load_ports() if ports is None else ports
+    return not seed_identity_errors(cache, ports)
 
 
 async def _validate_port(
@@ -116,9 +150,7 @@ async def _validate_port(
             stats["checked"] += 1
             status = f"OK ({len(elements)} elements)"
         else:
-            elements = cached.get("elements")
-            if not isinstance(elements, list):
-                elements = []
+            elements = cached["elements"]
             stats["cache"] += 1
             status = f"cache ({len(elements)} elements)"
         print(
@@ -138,25 +170,22 @@ async def _validate_port(
 async def main(cache_path: Path, budget_s: int) -> int:
     ports = load_ports()
     cache = _load_cache(cache_path)
-    todo = [p for p in ports if str(p["_id"]) not in cache]
+    todo = [p for p in ports if _cached_entry(cache, p) is None]
     print(
         f"{len(ports)} ports au total, {len(todo)} restants a interroger",
         flush=True,
     )
     if not todo:
-        # Verifier la completude du cache existant
-        complete = sum(
-            1 for v in cache.values()
-            if isinstance(v, dict) and v.get("lat") and v.get("lon")
-            and isinstance(v.get("elements"), list)
-        )
-        if complete >= len(ports):
-            print(f"cache Overpass complet {complete}/{len(ports)}", flush=True)
+        errors = seed_identity_errors(cache, ports)
+        if not errors:
+            print(f"cache Overpass complet {len(ports)}/{len(ports)}", flush=True)
             return 0
         print(
-            f"cache Overpass incomplet {complete}/{len(ports)}",
+            f"cache Overpass identite invalide {len(ports) - len(errors)}/{len(ports)}",
             flush=True,
         )
+        for line in errors[:8]:
+            print(f"  {line}", flush=True)
         return 2
 
     sem = asyncio.Semaphore(CONCURRENCY)
@@ -174,13 +203,10 @@ async def main(cache_path: Path, budget_s: int) -> int:
 
     _save_cache(cache_path, cache)
 
-    complete = sum(
-        1 for v in cache.values()
-        if isinstance(v, dict) and v.get("lat") and v.get("lon")
-        and isinstance(v.get("elements"), list)
-    )
+    errors = seed_identity_errors(cache, ports)
+    matched = len(ports) - len(errors)
     print(
-        f"Termine: {complete}/{len(ports)} ports dans {cache_path}",
+        f"Termine: {matched}/{len(ports)} ports du seed dans {cache_path}",
         flush=True,
     )
     if budget_state["stopped"]:
@@ -189,12 +215,36 @@ async def main(cache_path: Path, budget_s: int) -> int:
             flush=True,
         )
         return 2
-    if complete < len(ports):
+    if errors:
         print(
-            f"cache Overpass incomplet {complete}/{len(ports)}",
+            f"cache Overpass incomplet {matched}/{len(ports)}",
             flush=True,
         )
+        for line in errors[:8]:
+            print(f"  {line}", flush=True)
         return 2
+    return 0
+
+
+def check_cache(cache_path: Path) -> int:
+    """Vérifie l'identité du cache contre le seed, sans réseau."""
+    ports = load_ports()
+    if not cache_path.is_file():
+        print("cache Overpass absent ou illisible", flush=True)
+        return 1
+    cache = _load_cache(cache_path)
+    errors = seed_identity_errors(cache, ports)
+    if errors:
+        print(
+            f"cache Overpass identite invalide "
+            f"{len(ports) - len(errors)}/{len(ports)} : "
+            "relancer le job, il reprend où il s'est arrêté",
+            flush=True,
+        )
+        for line in errors[:8]:
+            print(f"  {line}", flush=True)
+        return 1
+    print(f"cache Overpass complet {len(ports)}/{len(ports)} (identite seed)", flush=True)
     return 0
 
 
@@ -211,9 +261,17 @@ if __name__ == "__main__":
         default=1500,
         help="Budget temps en secondes pour les requetes Overpass",
     )
+    parser.add_argument(
+        "--check-only",
+        action="store_true",
+        help="Verifier l'identite du cache contre le seed, sans Overpass",
+    )
     args = parser.parse_args()
     try:
-        rc = asyncio.run(main(Path(args.cache), args.budget_s))
+        if args.check_only:
+            rc = check_cache(Path(args.cache))
+        else:
+            rc = asyncio.run(main(Path(args.cache), args.budget_s))
     except Exception as exc:
         print(f"build_osm_snapshot: {type(exc).__name__}: {exc}", file=sys.stderr)
         raise SystemExit(1)

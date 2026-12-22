@@ -226,3 +226,107 @@ def test_build_snapshot_resumes_skips_cached(tmp_path, monkeypatch):
     assert data["ports"]["p1"]["elements"] == [{"tags": {"harbour": "yes"}}]
     # p2 et p3 ont ete interroges (mockes), p1 pas re-interroge
     assert calls == [(3.0, 4.0), (5.0, 6.0)], calls
+
+
+def test_seed_identity_rejects_count_only_cache():
+    """1169 entrées avec lat/lon/elements ne suffisent pas : l'identité seed compte."""
+    ports = [
+        {"_id": "p1", "name": "Port 1", "lat": 1.0, "lon": 2.0},
+        {"_id": "p2", "name": "Port 2", "lat": 3.0, "lon": 4.0},
+    ]
+    poisoned = {
+        "other-a": {"lat": 1.0, "lon": 2.0, "elements": []},
+        "other-b": {"lat": 3.0, "lon": 4.0, "elements": [{"tags": {"harbour": "yes"}}]},
+    }
+    count_only = sum(
+        1 for v in poisoned.values()
+        if isinstance(v, dict) and v.get("lat") and v.get("lon")
+        and isinstance(v.get("elements"), list)
+    )
+    assert count_only == 2
+    errors = build.seed_identity_errors(poisoned, ports)
+    assert errors
+    assert not build.cache_matches_seed(poisoned, ports)
+
+    moved = {
+        "p1": {"lat": 9.0, "lon": 2.0, "elements": []},
+        "p2": {"lat": 3.0, "lon": 4.0, "elements": []},
+    }
+    assert build.seed_identity_errors(moved, ports)
+    assert not build.cache_matches_seed(moved, ports)
+
+    good = {
+        "p1": {"lat": 1.0, "lon": 2.0, "elements": []},
+        "p2": {"lat": 3.0, "lon": 4.0, "elements": [{"tags": {"harbour": "yes"}}]},
+        "extra": {"lat": 0.1, "lon": 0.2, "elements": []},
+    }
+    assert build.seed_identity_errors(good, ports) == []
+    assert build.cache_matches_seed(good, ports)
+
+
+def test_check_only_rejects_poisoned_cache(tmp_path, monkeypatch):
+    cache_file = tmp_path / "cache.json"
+    cache_file.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "ports": {
+                    "poison-1": {"lat": 1.0, "lon": 2.0, "elements": []},
+                    "poison-2": {"lat": 3.0, "lon": 4.0, "elements": []},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        build,
+        "load_ports",
+        lambda: [
+            {"_id": "p1", "name": "Port 1", "lat": 1.0, "lon": 2.0},
+            {"_id": "p2", "name": "Port 2", "lat": 3.0, "lon": 4.0},
+        ],
+    )
+    assert build.check_cache(cache_file) == 1
+
+
+def test_build_snapshot_requeries_moved_coords(tmp_path, monkeypatch):
+    """Un port en cache avec d'autres coords n'est pas considéré comme déjà fait."""
+    cache_file = tmp_path / "cache.json"
+    cache_file.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "ports": {
+                    "p1": {"lat": 9.0, "lon": 2.0, "elements": [{"tags": {"harbour": "yes"}}]},
+                    "p2": {"lat": 3.0, "lon": 4.0, "elements": []},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        build,
+        "load_ports",
+        lambda: [
+            {"_id": "p1", "name": "Port 1", "lat": 1.0, "lon": 2.0},
+            {"_id": "p2", "name": "Port 2", "lat": 3.0, "lon": 4.0},
+        ],
+    )
+    calls = []
+
+    async def fake_overpass(lat, lon):
+        calls.append((lat, lon))
+        return [{"tags": {"leisure": "marina"}}]
+
+    monkeypatch.setattr(build, "overpass_around", fake_overpass)
+    monkeypatch.setattr(build, "POLITE_DELAY_S", 0)
+
+    import asyncio
+
+    rc = asyncio.run(asyncio.wait_for(build.main(cache_file, budget_s=60), timeout=10))
+    assert rc == 0
+    assert calls == [(1.0, 2.0)]
+    data = json.loads(cache_file.read_text(encoding="utf-8"))
+    assert data["ports"]["p1"]["lat"] == 1.0
+    assert data["ports"]["p1"]["lon"] == 2.0
+    assert data["ports"]["p1"]["elements"] == [{"tags": {"leisure": "marina"}}]
