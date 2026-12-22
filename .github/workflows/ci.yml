@@ -57,7 +57,7 @@ jobs:
   osm-cache:
     name: Construire le cache Overpass OSM (1169 ports)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 90
     defaults:
       run:
         working-directory: backend
@@ -81,7 +81,7 @@ jobs:
       - name: Interroger Overpass (résumable, pas de contournement)
         run: |
           mkdir -p .ci-cache
-          python scripts/build_osm_snapshot.py --cache .ci-cache/osm-ports.json --budget-s 1500
+          python scripts/build_osm_snapshot.py --cache .ci-cache/osm-ports.json --budget-s 4800
       - name: Vérifier la complétude du cache (identité seed, 1169 ports)
         run: python scripts/build_osm_snapshot.py --cache .ci-cache/osm-ports.json --check-only
       - name: Sauvegarder le cache Overpass

@@ -161,6 +161,15 @@ def test_build_snapshot_does_not_store_failures(tmp_path, monkeypatch):
         raise RuntimeError("overpass down")
 
     monkeypatch.setattr(build, "overpass_around", fake_overpass)
+    monkeypatch.setattr(build, "POLITE_DELAY_S", 0)
+    monkeypatch.setattr(
+        build,
+        "load_ports",
+        lambda: [
+            {"_id": "p1", "name": "Port 1", "lat": 1.0, "lon": 2.0},
+            {"_id": "p2", "name": "Port 2", "lat": 3.0, "lon": 4.0},
+        ],
+    )
 
     import asyncio
 
@@ -225,7 +234,7 @@ def test_build_snapshot_resumes_skips_cached(tmp_path, monkeypatch):
     assert "p1" in data["ports"]
     assert data["ports"]["p1"]["elements"] == [{"tags": {"harbour": "yes"}}]
     # p2 et p3 ont ete interroges (mockes), p1 pas re-interroge
-    assert calls == [(3.0, 4.0), (5.0, 6.0)], calls
+    assert sorted(calls) == [(3.0, 4.0), (5.0, 6.0)], calls
 
 
 def test_seed_identity_rejects_count_only_cache():
@@ -330,3 +339,42 @@ def test_build_snapshot_requeries_moved_coords(tmp_path, monkeypatch):
     assert data["ports"]["p1"]["lat"] == 1.0
     assert data["ports"]["p1"]["lon"] == 2.0
     assert data["ports"]["p1"]["elements"] == [{"tags": {"leisure": "marina"}}]
+
+
+def test_parse_overpass_payload_rejects_html_and_remarks():
+    from app.services.osm_validate import parse_overpass_payload
+
+    assert parse_overpass_payload({"elements": [{"tags": {"harbour": "yes"}}]}) == [
+        {"tags": {"harbour": "yes"}},
+    ]
+    assert parse_overpass_payload({"elements": []}) == []
+    try:
+        parse_overpass_payload("<html>Error</html>")
+        raise AssertionError("HTML must be rejected")
+    except ValueError:
+        pass
+    try:
+        parse_overpass_payload({"remark": "runtime error: open64", "elements": []})
+        raise AssertionError("remark error must be rejected")
+    except ValueError:
+        pass
+    try:
+        parse_overpass_payload({"version": 0.6})
+        raise AssertionError("missing elements must be rejected")
+    except ValueError:
+        pass
+
+
+def test_overpass_endpoints_are_global_only():
+    from app.services.osm_validate import OVERPASS_ENDPOINTS
+
+    joined = " ".join(OVERPASS_ENDPOINTS)
+    assert "maps.vk.com" in joined
+    for regional in (
+        "overpass.osm.ch",
+        "overpass.maprva.org",
+        "overpass.osm.lat",
+        "ovp.dresel.systems",
+        "overpass-ber.bbbike.org",
+    ):
+        assert regional not in joined

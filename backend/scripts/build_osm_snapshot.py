@@ -32,7 +32,7 @@ from app.services.osm_validate import overpass_around  # noqa: E402
 SEED = REPO / "seed" / "ports_of_entry.geojson"
 CONCURRENCY = 2
 SAVE_EVERY = 1  # sauvegarde apres chaque port reussi
-POLITE_DELAY_S = 0.5  # delai poli entre requetes Overpass
+POLITE_DELAY_S = 0.4  # delai poli apres chaque requete Overpass
 
 
 def load_ports() -> list[dict]:
@@ -128,6 +128,8 @@ async def _validate_port(
     budget_s: int,
     t0: float,
     budget_state: dict,
+    lock: asyncio.Lock,
+    cache_path: Path,
 ) -> None:
     pid = str(port["_id"])
     cached = _cached_entry(ports, port)
@@ -141,28 +143,32 @@ async def _validate_port(
                     stats["budget_stopped"] += 1
                     return
                 elements = await overpass_around(port["lat"], port["lon"])
+                await asyncio.sleep(POLITE_DELAY_S)
             # Reponse reussie (meme elements == []) : on stocke.
-            ports[pid] = {
-                "lat": port.get("lat"),
-                "lon": port.get("lon"),
-                "elements": elements,
-            }
-            stats["checked"] += 1
-            status = f"OK ({len(elements)} elements)"
+            async with lock:
+                ports[pid] = {
+                    "lat": port.get("lat"),
+                    "lon": port.get("lon"),
+                    "elements": elements,
+                }
+                stats["checked"] += 1
+                status = f"OK ({len(elements)} elements)"
+                done = stats["checked"] + stats["cache"] + stats["budget_stopped"]
+                if stats["checked"] % SAVE_EVERY == 0:
+                    _save_cache(cache_path, ports)
         else:
             elements = cached["elements"]
-            stats["cache"] += 1
-            status = f"cache ({len(elements)} elements)"
-        print(
-            f"[{stats['checked'] + stats['cache'] + stats['budget_stopped']}] "
-            f"{port['name']}: {status}",
-            flush=True,
-        )
+            async with lock:
+                stats["cache"] += 1
+                status = f"cache ({len(elements)} elements)"
+                done = stats["checked"] + stats["cache"] + stats["budget_stopped"]
+        print(f"[{done}] {port['name']}: {status}", flush=True)
     except Exception as exc:
-        stats["failed"] += 1
+        async with lock:
+            stats["failed"] += 1
+            done = stats["checked"] + stats["cache"] + stats["budget_stopped"]
         print(
-            f"[{stats['checked'] + stats['cache'] + stats['budget_stopped']}] "
-            f"{port['name']}: FAIL {type(exc).__name__}: {exc}",
+            f"[{done}] {port['name']}: FAIL {type(exc).__name__}: {exc}",
             flush=True,
         )
 
@@ -189,17 +195,17 @@ async def main(cache_path: Path, budget_s: int) -> int:
         return 2
 
     sem = asyncio.Semaphore(CONCURRENCY)
+    lock = asyncio.Lock()
     stats = {"checked": 0, "failed": 0, "cache": 0, "budget_stopped": 0}
     budget_state = {"stopped": False}
     t0 = time.time()
 
-    for port in todo:
-        if budget_state["stopped"]:
-            break
-        await _validate_port(port, sem, cache, stats, budget_s, t0, budget_state)
-        if stats["checked"] > 0 and stats["checked"] % SAVE_EVERY == 0:
-            _save_cache(cache_path, cache)
-        await asyncio.sleep(POLITE_DELAY_S)
+    await asyncio.gather(*[
+        _validate_port(
+            port, sem, cache, stats, budget_s, t0, budget_state, lock, cache_path
+        )
+        for port in todo
+    ])
 
     _save_cache(cache_path, cache)
 
@@ -258,7 +264,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--budget-s",
         type=int,
-        default=1500,
+        default=4800,
         help="Budget temps en secondes pour les requetes Overpass",
     )
     parser.add_argument(
