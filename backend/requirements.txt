@@ -25,10 +25,10 @@ dnspython==2.9.2
 ecdsa==0.19.2
 email-validator==2.4.0
 execnet==2.1.2
-fastapi==0.168.3
+fastapi==0.110.1
 fastuuid==0.14.0
 filelock==3.32.3
-flake8==7.5.0
+flake8==7.3.0
 frozenlist==1.8.0
 fsspec==2026.9.0
 global-land-mask==1.0.0
@@ -58,7 +58,7 @@ MarkupSafe==3.0.4
 mccabe==0.7.0
 mdurl==0.1.2
 motor==3.7.1
-mpmath==1.4.1
+mpmath==1.3.0
 multidict==6.7.1
 mypy==2.5.0
 mypy_extensions==1.2.0
@@ -71,7 +71,7 @@ pandas==3.1.2
 passlib==1.9.6
 pathspec==1.1.1
 pdfminer.six==20260107
-pdfplumber==0.11.11
+pdfplumber==0.11.10
 pillow==12.3.0
 platformdirs==4.16.0
 playwright==1.66.0
@@ -79,7 +79,7 @@ pluggy==1.7.0
 propcache==0.5.4
 pyasn1==0.6.5
 pyasn1_modules==0.4.2
-pycodestyle==2.15.0
+pycodestyle==2.14.0
 pycountry==26.2.16
 pycparser==3.12
 pydantic==2.14.4
@@ -130,10 +130,10 @@ threadpoolctl==3.8.0
 tld==0.13.2
 tldextract==5.4.0
 tokenizers==0.23.1
-torch==2.16.0
+torch==2.16.0+cpu
 tqdm==4.70.2
 trafilatura==2.4.0
-transformers==5.27.1
+transformers==5.16.1
 typer==0.29.4
 typing_extensions==4.16.0
 typing-inspection==0.4.5
@@ -141,7 +141,7 @@ tzdata==2026.6
 tzlocal==5.4.5
 uritemplate==4.2.0
 urllib3==2.8.1
-uvicorn==0.58.0
+uvicorn==0.25.0
 watchfiles==1.3.0
 websockets==16.1.1
 yarl==1.25.1
