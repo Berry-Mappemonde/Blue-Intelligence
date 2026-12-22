@@ -10,15 +10,29 @@ import time
 
 import httpx
 
-# overpass.openstreetmap.fr is the only mirror reachable from this container
+# Instances à couverture mondiale uniquement. Un miroir régional
+# (osm.ch, maprva, dresel par continent…) répond 200 avec elements=[]
+# hors zone : ce vide serait pris pour une vraie absence OSM.
+# overpass-api.de renvoie souvent 406 ; kumi / private.coffee peuvent
+# répondre 200 en HTML d'erreur. On n'accepte qu'un JSON avec `elements`.
 OVERPASS_ENDPOINTS = [
-    "https://overpass.openstreetmap.fr/api/interpreter",
-    "https://overpass-api.de/api/interpreter",
+    "https://maps.vk.com/osm/tools/overpass/api/interpreter",
+    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter",
     "https://overpass.kumi.systems/api/interpreter",
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.openstreetmap.fr/api/interpreter",
 ]
-UA = {"User-Agent": "BerryMappemonde-BlueIntelligence/1.0 (contact: clementfilisetti@berrymappemonde.org)"}
+UA = {
+    "User-Agent": (
+        "BerryMappemonde-BlueIntelligence/1.0 "
+        "(+https://berrymappemonde.org; contact: clementfilisetti@berrymappemonde.org)"
+    ),
+    "Accept": "application/json",
+}
 
 _endpoint_idx = 0
+_RETRY_STATUSES = {429, 502, 503, 504}
 
 
 def _build_query(lat: float, lon: float, radius_m: int) -> str:
@@ -43,24 +57,45 @@ def _build_query(lat: float, lon: float, radius_m: int) -> str:
 out tags 80;"""
 
 
+def parse_overpass_payload(payload: object) -> list[dict]:
+    """Extrait `elements` d'une réponse Overpass JSON. Refuse HTML et remarks d'erreur."""
+    if not isinstance(payload, dict):
+        raise ValueError("reponse Overpass non JSON objet")
+    remark = str(payload.get("remark") or "")
+    remark_l = remark.lower()
+    if remark and ("error" in remark_l or "timed out" in remark_l or "runtime error" in remark_l):
+        raise ValueError(f"remark Overpass: {remark[:80]}")
+    elements = payload.get("elements")
+    if not isinstance(elements, list):
+        raise ValueError("reponse Overpass sans liste elements")
+    return elements
+
+
 async def overpass_around(lat: float, lon: float, radius_m: int = 3000, log=None) -> list[dict]:
     global _endpoint_idx
     log = log or (lambda m: None)
     last_err = None
-    for attempt in range(len(OVERPASS_ENDPOINTS)):
-        url = OVERPASS_ENDPOINTS[(_endpoint_idx + attempt) % len(OVERPASS_ENDPOINTS)]
-        try:
-            async with httpx.AsyncClient(timeout=35, headers=UA) as client:
-                r = await client.post(url, data={"data": _build_query(lat, lon, radius_m)})
-                if r.status_code == 429:
-                    await asyncio.sleep(5)
+    query = _build_query(lat, lon, radius_m)
+    timeout = httpx.Timeout(connect=10.0, read=40.0, write=15.0, pool=8.0)
+    async with httpx.AsyncClient(timeout=timeout, headers=UA) as client:
+        for round_n in range(2):
+            for attempt in range(len(OVERPASS_ENDPOINTS)):
+                url = OVERPASS_ENDPOINTS[(_endpoint_idx + attempt) % len(OVERPASS_ENDPOINTS)]
+                try:
+                    r = await client.post(url, data={"data": query})
+                    if r.status_code in _RETRY_STATUSES:
+                        last_err = RuntimeError(f"{url} HTTP {r.status_code}")
+                        await asyncio.sleep(5 if r.status_code == 429 else 2)
+                        continue
+                    r.raise_for_status()
+                    elements = parse_overpass_payload(r.json())
+                    _endpoint_idx = (_endpoint_idx + attempt) % len(OVERPASS_ENDPOINTS)
+                    return elements
+                except Exception as e:
+                    last_err = e
                     continue
-                r.raise_for_status()
-                _endpoint_idx = (_endpoint_idx + attempt) % len(OVERPASS_ENDPOINTS)
-                return r.json().get("elements") or []
-        except Exception as e:
-            last_err = e
-            continue
+            if round_n == 0:
+                await asyncio.sleep(3)
     raise RuntimeError(f"all overpass mirrors failed: {type(last_err).__name__}: {str(last_err)[:80]}")
 
 
