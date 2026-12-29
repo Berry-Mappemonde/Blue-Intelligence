@@ -76,7 +76,7 @@ async def overpass_around(lat: float, lon: float, radius_m: int = 3000, log=None
     log = log or (lambda m: None)
     last_err = None
     query = _build_query(lat, lon, radius_m)
-    timeout = httpx.Timeout(connect=10.0, read=40.0, write=15.0, pool=8.0)
+    timeout = httpx.Timeout(connect=5.0, read=25.0, write=10.0, pool=8.0)
     async with httpx.AsyncClient(timeout=timeout, headers=UA) as client:
         for round_n in range(2):
             for attempt in range(len(OVERPASS_ENDPOINTS)):
@@ -85,7 +85,8 @@ async def overpass_around(lat: float, lon: float, radius_m: int = 3000, log=None
                     r = await client.post(url, data={"data": query})
                     if r.status_code in _RETRY_STATUSES:
                         last_err = RuntimeError(f"{url} HTTP {r.status_code}")
-                        await asyncio.sleep(5 if r.status_code == 429 else 2)
+                        if r.status_code == 429:
+                            await asyncio.sleep(5)
                         continue
                     r.raise_for_status()
                     elements = parse_overpass_payload(r.json())
@@ -95,7 +96,7 @@ async def overpass_around(lat: float, lon: float, radius_m: int = 3000, log=None
                     last_err = e
                     continue
             if round_n == 0:
-                await asyncio.sleep(3)
+                await asyncio.sleep(1)
     raise RuntimeError(f"all overpass mirrors failed: {type(last_err).__name__}: {str(last_err)[:80]}")
 
 

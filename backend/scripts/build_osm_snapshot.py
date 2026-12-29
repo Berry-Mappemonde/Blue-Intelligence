@@ -30,9 +30,10 @@ sys.path.insert(0, str(REPO / "backend" / "scripts"))
 from app.services.osm_validate import overpass_around  # noqa: E402
 
 SEED = REPO / "seed" / "ports_of_entry.geojson"
-CONCURRENCY = 2
+CONCURRENCY = 3
 SAVE_EVERY = 1  # sauvegarde apres chaque port reussi
-POLITE_DELAY_S = 0.4  # delai poli apres chaque requete Overpass
+POLITE_DELAY_S = 0.2  # delai poli apres chaque requete Overpass
+RETRY_PASSES = 2  # relance les ports en echec tant que le budget reste
 
 
 def load_ports() -> list[dict]:
@@ -200,14 +201,22 @@ async def main(cache_path: Path, budget_s: int) -> int:
     budget_state = {"stopped": False}
     t0 = time.time()
 
-    await asyncio.gather(*[
-        _validate_port(
-            port, sem, cache, stats, budget_s, t0, budget_state, lock, cache_path
-        )
-        for port in todo
-    ])
-
-    _save_cache(cache_path, cache)
+    for pass_n in range(1, RETRY_PASSES + 1):
+        todo = [p for p in ports if _cached_entry(cache, p) is None]
+        if not todo or budget_state["stopped"]:
+            break
+        if pass_n > 1:
+            print(
+                f"passe {pass_n}: {len(todo)} ports encore absents, nouvel essai",
+                flush=True,
+            )
+        await asyncio.gather(*[
+            _validate_port(
+                port, sem, cache, stats, budget_s, t0, budget_state, lock, cache_path
+            )
+            for port in todo
+        ])
+        _save_cache(cache_path, cache)
 
     errors = seed_identity_errors(cache, ports)
     matched = len(ports) - len(errors)
@@ -264,7 +273,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--budget-s",
         type=int,
-        default=4800,
+        default=6600,
         help="Budget temps en secondes pour les requetes Overpass",
     )
     parser.add_argument(

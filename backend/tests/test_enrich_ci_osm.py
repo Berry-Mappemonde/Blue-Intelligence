@@ -341,6 +341,34 @@ def test_build_snapshot_requeries_moved_coords(tmp_path, monkeypatch):
     assert data["ports"]["p1"]["elements"] == [{"tags": {"leisure": "marina"}}]
 
 
+def test_build_snapshot_retries_failed_ports(tmp_path, monkeypatch):
+    """Un port en echec au premier passage est reinterroge avant la fin du budget."""
+    cache_file = tmp_path / "cache.json"
+    monkeypatch.setattr(
+        build,
+        "load_ports",
+        lambda: [{"_id": "p1", "name": "Port 1", "lat": 1.0, "lon": 2.0}],
+    )
+    calls = {"n": 0}
+
+    async def fake_overpass(lat, lon):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("overpass down")
+        return [{"tags": {"harbour": "yes"}}]
+
+    monkeypatch.setattr(build, "overpass_around", fake_overpass)
+    monkeypatch.setattr(build, "POLITE_DELAY_S", 0)
+
+    import asyncio
+
+    rc = asyncio.run(asyncio.wait_for(build.main(cache_file, budget_s=30), timeout=5))
+    assert rc == 0
+    assert calls["n"] == 2
+    data = json.loads(cache_file.read_text(encoding="utf-8"))
+    assert data["ports"]["p1"]["elements"] == [{"tags": {"harbour": "yes"}}]
+
+
 def test_parse_overpass_payload_rejects_html_and_remarks():
     from app.services.osm_validate import parse_overpass_payload
 
