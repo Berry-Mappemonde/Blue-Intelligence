@@ -131,7 +131,6 @@ async def _enrich(mongo_url: str, db_name: str) -> dict:
     cache = _load_cache(cache_file) if cache_file else {}
     client = AsyncIOMotorClient(mongo_url, serverSelectionTimeoutMS=10_000)
     db = client[db_name]
-    await client.admin.command("ping")
     sem = asyncio.Semaphore(_CONCURRENCY)
     pending_filter = {
         "lat": {"$ne": None},
@@ -139,6 +138,7 @@ async def _enrich(mongo_url: str, db_name: str) -> dict:
         "osm_checked_at": {"$exists": False},
     }
     try:
+        await client.admin.command("ping")
         for round_n in range(1, _ROUNDS + 1):
             ports = await db.poe_ports.find(pending_filter).to_list(20_000)
             if not ports:
@@ -163,26 +163,26 @@ async def _enrich(mongo_url: str, db_name: str) -> dict:
                 print(f"  {line}", flush=True)
             if stats["failed"] and round_n < _ROUNDS:
                 await asyncio.sleep(8)
+
+        missing = await db.poe_ports.count_documents(pending_filter)
+        total = await db.poe_ports.count_documents({})
+        with_conf = await db.poe_ports.count_documents({"osm_confidence": {"$ne": None}})
+        if missing or with_conf < total:
+            raise SystemExit(
+                f"refus: {missing} ports sans validation OSM "
+                f"({with_conf}/{total} avec osm_confidence)"
+            )
+        summary = await scan_poe_anomalies(db)
+        flagged = int(summary.get("anomalies_flagged") or 0)
+        if flagged < 1:
+            raise SystemExit(f"refus: scan d'anomalies sans drapeau ({summary})")
+        return {
+            "poe_ports": total,
+            "osm_confidence": with_conf,
+            "anomalies_flagged": flagged,
+        }
     finally:
         client.close()
-
-    missing = await db.poe_ports.count_documents(pending_filter)
-    total = await db.poe_ports.count_documents({})
-    with_conf = await db.poe_ports.count_documents({"osm_confidence": {"$ne": None}})
-    if missing or with_conf < total:
-        raise SystemExit(
-            f"refus: {missing} ports sans validation OSM "
-            f"({with_conf}/{total} avec osm_confidence)"
-        )
-    summary = await scan_poe_anomalies(db)
-    flagged = int(summary.get("anomalies_flagged") or 0)
-    if flagged < 1:
-        raise SystemExit(f"refus: scan d'anomalies sans drapeau ({summary})")
-    return {
-        "poe_ports": total,
-        "osm_confidence": with_conf,
-        "anomalies_flagged": flagged,
-    }
 
 
 def main() -> None:

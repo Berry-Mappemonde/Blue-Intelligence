@@ -135,6 +135,122 @@ class TestOfflineMode:
         assert stats["cache"] == 1
         assert stats["checked"] == 1
 
+    def test_enrich_keeps_mongo_open_through_scan(self, tmp_path, monkeypatch):
+        """Le client Mongo reste ouvert pour le contrôle de complétude et le scan."""
+        import asyncio
+        import types
+
+        cache_file = tmp_path / "osm-ports.json"
+        cache_file.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "ports": {
+                        "p1": {
+                            "lat": 1.0,
+                            "lon": 2.0,
+                            "elements": [{"tags": {"harbour": "yes"}}],
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("CI_OSM_OFFLINE", "1")
+        monkeypatch.setenv("CI_OSM_CACHE", str(cache_file))
+
+        class FakeCursor:
+            def __init__(self, docs):
+                self.docs = docs
+
+            async def to_list(self, _n):
+                return list(self.docs)
+
+        class FakePorts:
+            def __init__(self, owner):
+                self.owner = owner
+                self.docs = [
+                    {"_id": "p1", "name": "Port 1", "lat": 1.0, "lon": 2.0}
+                ]
+
+            def _check(self):
+                if self.owner.closed:
+                    raise RuntimeError("Cannot use MongoClient after close")
+
+            def find(self, filt):
+                self._check()
+                if filt.get("osm_checked_at") == {"$exists": False}:
+                    docs = [d for d in self.docs if "osm_checked_at" not in d]
+                else:
+                    docs = self.docs
+                return FakeCursor(docs)
+
+            async def update_one(self, query, update):
+                self._check()
+                for doc in self.docs:
+                    if doc["_id"] == query["_id"]:
+                        doc.update(update["$set"])
+
+            async def count_documents(self, filt):
+                self._check()
+                if not filt:
+                    return len(self.docs)
+                if filt.get("osm_checked_at") == {"$exists": False}:
+                    return sum(1 for d in self.docs if "osm_checked_at" not in d)
+                if "osm_confidence" in filt:
+                    return sum(1 for d in self.docs if d.get("osm_confidence") is not None)
+                return len(self.docs)
+
+        class FakeDb:
+            def __init__(self, owner):
+                self.poe_ports = FakePorts(owner)
+
+        class FakeClient:
+            def __init__(self, *args, **kwargs):
+                self.closed = False
+                self.admin = self
+                self.db = FakeDb(self)
+
+            async def command(self, *_a, **_k):
+                if self.closed:
+                    raise RuntimeError("Cannot use MongoClient after close")
+
+            def __getitem__(self, _name):
+                return self.db
+
+            def close(self):
+                self.closed = True
+
+        holder = {}
+
+        def factory(*args, **kwargs):
+            client = FakeClient()
+            holder["client"] = client
+            return client
+
+        motor_asyncio = types.ModuleType("motor.motor_asyncio")
+        motor_asyncio.AsyncIOMotorClient = factory
+        motor = types.ModuleType("motor")
+        motor.motor_asyncio = motor_asyncio
+        monkeypatch.setitem(sys.modules, "motor", motor)
+        monkeypatch.setitem(sys.modules, "motor.motor_asyncio", motor_asyncio)
+
+        async def fake_scan(db):
+            await db.poe_ports.count_documents({})
+            return {"anomalies_flagged": 2}
+
+        ml = types.ModuleType("app.core.ml")
+        ml.scan_poe_anomalies = fake_scan
+        monkeypatch.setitem(sys.modules, "app.core.ml", ml)
+
+        summary = asyncio.run(enrich._enrich("mongodb://127.0.0.1:27017", "bi_ci"))
+        assert summary == {
+            "poe_ports": 1,
+            "osm_confidence": 1,
+            "anomalies_flagged": 2,
+        }
+        assert holder["client"].closed is True
+
 
 # ---------------------------------------------------------------- build_osm_snapshot (pas de réseau)
 def _load_build_script():
